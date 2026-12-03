@@ -344,6 +344,8 @@ void setup() {
   // seti2sPins(38, 39, 40, -1);
   setIsDualCore(true);
   initMidiInput();
+  // Keep the original audio rate and its processing budget across M16 updates.
+  setSampleRate(44100);
   audioStart();
 }
 
