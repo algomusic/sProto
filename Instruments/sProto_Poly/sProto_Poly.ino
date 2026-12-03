@@ -274,7 +274,8 @@ void audioPostProcess(int32_t &left, int32_t &right) {
 
 void syncPotBankValue(uint8_t dial, uint8_t bank, int value);
 
-// Import associated files. midi.h defines midi/sendPadNoteOn; controls.h uses them, so MIDI comes first.
+// Import associated files. 
+// midi.h defines midi/sendPadNoteOn; controls.h uses them, so MIDI comes first.
 #include "midi.h"
 #include "controls.h"
 
