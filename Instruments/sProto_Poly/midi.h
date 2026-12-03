@@ -1,6 +1,6 @@
 #include "MIDI16.h"
 
-// GPIO 42 = RX, 47 = TX — ESP32 Serial2 defaults. 
+// GPIO 42 = RX, GPIO 47 = TX on the sProto ESP32-S3 hardware.
 MIDI16 midi(42, 47);
 
 int8_t midiChannel = 1;
