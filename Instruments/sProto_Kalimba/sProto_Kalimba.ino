@@ -155,6 +155,7 @@ void setup() {
   initTouchControls(); // Keep all pads untouched during startup calibration.
   setAudioPostProcessCallback(applyOutputGain);
   setIsDualCore(true); // Audio Core 0: voices 0/2; Arduino-loop Core 1: voice 1.
+  setSampleRate(44100);
   audioStart();
 }
 
