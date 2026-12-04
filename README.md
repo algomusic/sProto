@@ -14,3 +14,5 @@ These GPIO pins are assigned to hardware on the sProto PCB:
 - I2C (not used): SDA 18, SCL 21
 
 All other GPIO pins are unassigned.
+
+An introductory guide to the sProto_Template is provided in the [wiki](https://github.com/algomusic/sProto/wiki).
