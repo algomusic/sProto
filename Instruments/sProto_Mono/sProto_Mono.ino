@@ -1,3 +1,4 @@
+#include <atomic>
 // sProto Mono - a two-scilator single-voice synthesizer with controls for
 // pitch, oscillator balance, cutoff, amplitude and filter envelopes, and resonance.
 // Inspired by the Novation Bass Station
@@ -44,6 +45,7 @@ Voices allocator(1, LEGATO, LAST_NOTE);
 float velocityAmpMod = 0.7;
 float velocityFilterMod = 0.4;
 
+bool monoSingleTrigger = true; // Overlapping notes change pitch without restarting envelopes.
 volatile bool voiceHeld = false;
 float voicePitch = 60.0f;
 float targetPitch = 60.0f;
@@ -74,6 +76,8 @@ const float pulseWidthLfoRate = 1.0f;
 const unsigned long pulseWidthUpdateInterval = 29;
 const float pulseWidthCentre = 0.475f;
 const float pulseWidthDeviation = 0.05f;
+float pulseWidthEnvelopeAmount = 0.0f; // Signed width offset at full amplitude envelope.
+std::atomic<uint16_t> amplitudeEnvelopeLevel{0}; // Audio publishes, loop reads.
 const unsigned long pitchUpdateInterval = 7;
 volatile int subOscLevel = 800; // 0-1024
 const float envShape1[] = {5, 300, 0.0f, 300}; // ADSR
@@ -149,8 +153,9 @@ void applyVoiceChanges() {
     setVoicePitch(change.note.pitch);
     env.setMaxLevel(ampLevel);
     filterVelocityScale = cbrtf(cutoffScale);
+    const bool trigger = change.action == VOICE_START && (!monoSingleTrigger || !voiceHeld);
     voiceHeld = true;
-    if (change.action == VOICE_START) {
+    if (trigger) {
       env.start();
       filterEnv.start();
       lfoStartTime = millis();
@@ -293,7 +298,7 @@ void syncPotBankValue(uint8_t dial, uint8_t bank, int value);
 // --- setup ---
 
 void setup() {
-  // Retrigger new presses, but keep envelopes running when returning to a held key.
+  // Publish new presses so monoSingleTrigger can decide whether to restart envelopes.
   allocator.setRetriggerOnNoteOn(true);
   Serial.begin(115200);
   delay(200);
@@ -370,7 +375,9 @@ void loop() {
   if ((unsigned long)(msNow - pulseWidthTime) >= pulseWidthUpdateInterval) {
     pulseWidthTime = msNow;
     const float lfoValue = pulseWidthLfo.atTime(msNow) * MAX_16_INV;
-    osc2.setPulseWidth(pulseWidthCentre + lfoValue * pulseWidthDeviation);
+    const float envelope = amplitudeEnvelopeLevel.load(std::memory_order_relaxed) / 65535.0f;
+    osc2.setPulseWidth(constrain(pulseWidthCentre + lfoValue * pulseWidthDeviation +
+        envelope * pulseWidthEnvelopeAmount, 0.01f, 0.99f));
   }
 
   if ((unsigned long)(msNow - pitchTime) >= pitchUpdateInterval) {
@@ -404,8 +411,11 @@ void audioUpdate() {
     tone = effects.softClipTube(tone, overdriveLevel);
     tone = lowPassFilter.next(tone);
     tone = effects.softClipAtan(tone, distortionLevel);
-    const int32_t voiceOut = (tone * env.next()) >> 16;
+    const uint16_t envelope = env.next();
+    amplitudeEnvelopeLevel.store(envelope, std::memory_order_relaxed);
+    const int32_t voiceOut = (tone * envelope) >> 16;
     mix = voiceOut;
   }
+  if (!voiceHeld && env.getEnvState() == 0) amplitudeEnvelopeLevel.store(0, std::memory_order_relaxed);
   audioBlockWrite(mix, mix);
 }
