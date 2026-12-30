@@ -35,7 +35,8 @@ const uint8_t WAVE_NOISE = 4;
 
 // Global variables
 const uint8_t voices = 6; // Change this at compile-time to set the polyphony.
-const int ampCompensation = 1023.0f * 0.7f; // Reduce volume to avoid distorting polyphonic playback
+// Restore 6 dB of chorus headroom and compensate for averaging independent voices.
+const int32_t outputGainQ10 = (int32_t)(2048.0f * sqrtf(voices) + 0.5f);
 Osc osc[voices];
 Osc lfoOsc;
 Osc subOsc[voices];
@@ -68,7 +69,7 @@ uint8_t selectedWaveform = WAVE_SAWTOOTH;
 volatile float maxModIndex = 0.01f;
 const float vibratoRate = 4.0f;
 const unsigned long lfoUpdateInterval = 4;
-volatile int subOscLevel = 0; // 0-512: linked to chorus depth, maximum 50%
+volatile int subOscLevel = 0; // 0-127 in Q10, linked to chorus depth (about 12.4% max)
 const float envShape1[] = {5, 400, 0.0f, 400};
 const float envShape2[] = {20, 800, 0.5f, 700};
 const float envShape3[] = {2000, 1500, 0.9f, 4000};
@@ -263,13 +264,15 @@ void updateFilterEnvelopeCutoff() {
 }
 
 // Master processing runs once, after M16 combines the two voice partitions.
+#if IS_ESP32()
+IRAM_ATTR
+#endif
 void audioPostProcess(int32_t &left, int32_t &right) {
-  // int32_t compressed = effects.compression(left);
-  int32_t limited = effects.softLimit(left, 0.85f);
+  // The two partitions together supply at most half scale to the chorus.
   int32_t outL, outR;
-  effects.chorusStereo(limited, limited, outL, outR);
-  left = outputGain.next(outL);
-  right = outputGain.next(outR);
+  effects.chorusStereo(left, right, outL, outR);
+  left = outputGain.next(effects.softLimit((outL * outputGainQ10) >> 10));
+  right = outputGain.next(effects.softLimit((outR * outputGainQ10) >> 10));
 }
 
 void syncPotBankValue(uint8_t dial, uint8_t bank, int value);
@@ -307,6 +310,8 @@ void setup() {
     // Retrigger amplitude from its current level so reusing a release tail or
     // stealing a sustained voice does not introduce a zero-level discontinuity.
     env[voice].setResetOnStart(false);
+    // Interpolate amplitude every sample, staggering curve calculations across voices.
+    env[voice].setUpdateInterval(1.0f, voice * (1.0f / voices));
     // The filter envelope still starts a complete sweep; its resulting cutoff
     // reset is smoothed at control rate in updateFilterEnvelopeCutoff().
     filterEnv[voice].setResetOnStart(true);
@@ -326,7 +331,6 @@ void setup() {
     // Voice partitioning gives each filter one permanent audio-core owner.
     lowPassFilter[voice].setThreadSafe(false);
   }
-  effects.setCompression(0.5f, 4.0f, 5.0f, 100.0f);
   effects.setChorusDepth(0.0f); // wet/dry mix
   effects.setChorusWidth(0.6f); // detune amount
   effects.setChorusSpread(1.0f); // stereo image
@@ -375,31 +379,29 @@ void loop() {
 // --- audio ---
 
 /* The audioUpdate function is required in all M16 programs. */
+#if IS_ESP32()
+IRAM_ATTR
+#endif
 void audioUpdate() {
   int32_t mix = 0;
-
-  // Keep the finalizer core lighter because it also runs audioPostProcess().
-  // With ffinalizerVoiceCount = 2 it owns voices 0-1 and the
-  // producer owns voices 2. If dual-core partitioning is unavailable, the
-  // active audio core renders the complete voice range.
-  uint8_t firstVoice = 0;
-  uint8_t endVoice = voices;
-  if (audioPartitionIsActive()) {
-    const uint8_t finalizerVoiceCount = 2; //voices / 2;
-    if (audioIsFinalizerCore()) {
-      endVoice = finalizerVoiceCount;
-    } else {
-      firstVoice = finalizerVoiceCount;
-    }
-  }
-
-  for (uint8_t voice = firstVoice; voice < endVoice; ++voice) {
-    if (!voiceHeld[voice] && env[voice].getEnvState() == 0) continue;
+  // The finalizer also runs stereo chorus. Give it the middle voice of
+  // each group of three, leaving the other two for the producer.
+  const bool split = audioPartitionIsActive();
+  const bool finalizer = audioIsFinalizerCore();
+  const int subLevel = subOscLevel;
+  for (uint8_t voice = 0; voice < voices; ++voice) {
+    if (split && ((voice % 3 == 1) != finalizer)) continue;
+    // Always consume note events and finish the interpolated release tail.
+    const uint16_t amplitude = env[voice].next();
+    if (!amplitude) continue;
     int32_t tone = osc[voice].next();
-    tone = tone + ((subOsc[voice].next() * subOscLevel) >> 10);
-    tone = lowPassFilter[voice].next(tone);
-    const int32_t voiceOut = (tone * env[voice].next()) >> 16;
-    mix = mix + ((voiceOut * ampCompensation) >> 10); // sum each voice
+    if (subLevel) tone += (subOsc[voice].next() * subLevel) >> 10;
+    // Leave room for the square sub oscillator and the ladder filter's gain.
+    tone = lowPassFilter[voice].next((tone * 3) >> 2);
+    const int32_t voiceOut = (tone * amplitude) >> 16;
+    mix += voiceOut;
   }
+  // Scale once per partition using the total number of voices.
+  mix /= 2 * voices;
   audioBlockWrite(mix, mix);
 }
