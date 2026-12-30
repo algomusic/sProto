@@ -367,7 +367,8 @@ void loop() {
 
   if ((unsigned long)(now - whistlePitchTime) >= 4) {
     whistlePitchTime = now;
-    if (whistleToneEnv.getValue() > 0) {
+    // Read the envelope state without evaluating it on the control core.
+    if (whistleToneEnv.getEnvState() != 0) {
       setwhistlePlayingPitch(slew(whistleOsc.getPitch(), whistleTargetPitch, 0.5f));
     } else {
       // Begin each whistle note with its characteristic short upward whistle.
